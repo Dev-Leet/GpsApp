@@ -29,12 +29,15 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -44,6 +47,7 @@ import com.devavrat.gpsapp.ui.theme.GpsAppTheme
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
@@ -86,8 +90,6 @@ fun MainScreen() {
             add(Manifest.permission.CAMERA)
             add(Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
-            // WRITE_EXTERNAL_STORAGE is only needed for API 28 and below.
-            // On API 29+, Scoped Storage/MediaStore is used.
             if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
                 add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             }
@@ -128,28 +130,36 @@ fun AppContent() {
         position = CameraPosition.fromLatLngZoom(currentLatLng, 15f)
     }
 
-    // Update coordinates as map moves
-    LaunchedEffect(cameraPositionState.isMoving) {
-        if (!cameraPositionState.isMoving) {
-            currentLatLng = cameraPositionState.position.target
+    // GPS Refresh Function using callback-based method to avoid await() unresolved reference
+    val refreshGpsLocation = {
+        val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
+        try {
+            fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                .addOnSuccessListener { location ->
+                    location?.let {
+                        val latLng = LatLng(it.latitude, it.longitude)
+                        currentLatLng = latLng
+                        scope.launch {
+                            cameraPositionState.animate(
+                                CameraUpdateFactory.newLatLngZoom(latLng, cameraPositionState.position.zoom)
+                            )
+                        }
+                    }
+                }
+        } catch (e: SecurityException) {
+            Log.e("GpsApp", "Location permission missing", e)
         }
     }
 
-    // Initial Location
+    // Initial Location fetch
     LaunchedEffect(Unit) {
-        val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
-        try {
-            fusedLocationClient.lastLocation.addOnSuccessListener { location ->
-                location?.let {
-                    val latLng = LatLng(it.latitude, it.longitude)
-                    currentLatLng = latLng
-                    scope.launch {
-                        cameraPositionState.animate(CameraUpdateFactory.newLatLngZoom(latLng, 15f))
-                    }
-                }
-            }
-        } catch (e: SecurityException) {
-            Log.e("GpsApp", "Location permission missing", e)
+        refreshGpsLocation()
+    }
+
+    // Update currentLatLng text as map moves (for coordinates overlay)
+    LaunchedEffect(cameraPositionState.isMoving) {
+        if (!cameraPositionState.isMoving) {
+            currentLatLng = cameraPositionState.position.target
         }
     }
 
@@ -163,21 +173,15 @@ fun AppContent() {
             onValueChange = { userLabel = it },
             label = { Text("User Label") },
             colors = OutlinedTextFieldDefaults.colors(
-                // Changes the typed text color
                 focusedTextColor = Color.Black,
                 unfocusedTextColor = Color.Black,
-
-                // Changes the "User Label" title color
                 focusedLabelColor = Color.Black,
-
-                // Changes the border and cursor
                 focusedBorderColor = Color.Black,
                 cursorColor = Color.Black
             ),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             singleLine = true
         )
-
 
         // 2. Camera/Photo Section (Top Half)
         Box(modifier = Modifier.weight(1f).background(Color.Black)) {
@@ -219,9 +223,9 @@ fun AppContent() {
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             Text("Map Type:", style = MaterialTheme.typography.labelSmall)
-            MapTypeButton("Normal", mapType == MapType.NORMAL) { mapType = MapType.NORMAL }
-            MapTypeButton("Satellite", mapType == MapType.SATELLITE) { mapType = MapType.SATELLITE }
-            MapTypeButton("Terrain", mapType == MapType.TERRAIN) { mapType = MapType.TERRAIN }
+            MapTypeOption("Normal", mapType == MapType.NORMAL) { mapType = MapType.NORMAL }
+            MapTypeOption("Satellite", mapType == MapType.SATELLITE) { mapType = MapType.SATELLITE }
+            MapTypeOption("Terrain", mapType == MapType.TERRAIN) { mapType = MapType.TERRAIN }
         }
 
         // 4. Adjustable Map Section (Bottom Half)
@@ -247,7 +251,7 @@ fun AppContent() {
                 Text("📍", style = MaterialTheme.typography.headlineLarge)
             }
 
-            // Live Lat/Long Display
+            // Live Lat/Long Display Overlay
             Surface(
                 modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
                 color = Color.Black.copy(alpha = 0.6f),
@@ -260,7 +264,44 @@ fun AppContent() {
                 )
             }
 
-            // Generate Button
+            // --- GPS Refresh Button (Bottom-Left) ---
+            FloatingActionButton(
+                onClick = { refreshGpsLocation() },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(16.dp)
+                    .size(56.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary
+            ) {
+                Icon(Icons.Default.LocationOn, contentDescription = "Refresh GPS")
+            }
+
+            // --- Vertical Zoom Slider (Bottom-Right) ---
+            // Linked to cameraPositionState. Manual pinch-to-zoom updates it automatically.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(bottom = 100.dp, end = 8.dp)
+                    .height(200.dp)
+                    .width(40.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Slider(
+                    value = cameraPositionState.position.zoom.coerceIn(2f, 21f),
+                    onValueChange = { newZoom ->
+                        scope.launch {
+                            cameraPositionState.move(CameraUpdateFactory.zoomTo(newZoom))
+                        }
+                    },
+                    valueRange = 2f..21f,
+                    modifier = Modifier
+                        .graphicsLayer(rotationZ = -90f) // Vertical Rotation
+                        .width(180.dp)
+                )
+            }
+
+            // Final Merge Button
             Button(
                 onClick = {
                     if (capturedBitmap == null) {
@@ -278,7 +319,7 @@ fun AppContent() {
                                 )
                                 saveImageToGallery(context, finalImage)
                                 withContext(Dispatchers.Main) {
-                                    Toast.makeText(context, "Image saved to gallery!", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, "Final image saved to gallery!", Toast.LENGTH_LONG).show()
                                 }
                             }
                         }
@@ -293,9 +334,9 @@ fun AppContent() {
 }
 
 @Composable
-fun MapTypeButton(label: String, isSelected: Boolean, onClick: () -> Unit) {
+fun MapTypeOption(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected = isSelected, onClick = onClick)
+        RadioButton(selected = selected, onClick = onClick)
         Text(label, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -349,7 +390,7 @@ fun takePhoto(context: Context, imageCapture: ImageCapture, onImageCaptured: (Ur
                 outputFileResults.savedUri?.let { onImageCaptured(it) }
             }
             override fun onError(exception: ImageCaptureException) {
-                Log.e("GpsApp", "Photo capture failed", exception)
+                Log.e("GpsApp", "Photo snap failed", exception)
             }
         }
     )
@@ -367,21 +408,21 @@ suspend fun stitchAndAnnotate(photo: Bitmap, map: Bitmap, latLng: LatLng, label:
     val targetWidth = 1080
     val targetHalfHeight = 1080
     
-    // Create new blank Bitmap (50/50 vertical)
+    // Create new blank Bitmap (Target is 50/50 vertical merge)
     val resultBitmap = Bitmap.createBitmap(targetWidth, targetHalfHeight * 2, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(resultBitmap)
     
-    // Resize/Crop inputs
+    // Resize/Crop inputs to fit perfectly
     val scaledPhoto = scaleCenterCrop(photo, targetWidth, targetHalfHeight)
     val scaledMap = scaleCenterCrop(map, targetWidth, targetHalfHeight)
     
-    // 1. Draw Photo (Top 50%)
+    // 1. Draw Camera Photo (Top Half)
     canvas.drawBitmap(scaledPhoto, 0f, 0f, null)
     
-    // 2. Draw Map Snapshot (Bottom 50%)
+    // 2. Draw Map Snapshot (Bottom Half)
     canvas.drawBitmap(scaledMap, 0f, targetHalfHeight.toFloat(), null)
     
-    // 3. Draw Red Pin manually in center of Map area
+    // 3. Draw Red Pin manually in center of Map portion (since UI overlays are missed by snapshot)
     val pinPaint = Paint().apply {
         color = android.graphics.Color.RED
         style = Paint.Style.FILL
@@ -390,35 +431,37 @@ suspend fun stitchAndAnnotate(photo: Bitmap, map: Bitmap, latLng: LatLng, label:
     val centerX = targetWidth / 2f
     val centerYOnMap = targetHalfHeight + (targetHalfHeight / 2f)
     
+    // Simple pin shape: circle + triangle pointing down
     canvas.drawCircle(centerX, centerYOnMap - 30, 20f, pinPaint)
-    val pinPath = Path().apply {
+    val path = Path().apply {
         moveTo(centerX - 20, centerYOnMap - 20)
         lineTo(centerX + 20, centerYOnMap - 20)
-        lineTo(centerX, centerYOnMap + 15)
+        lineTo(centerX, centerYOnMap + 10)
         close()
     }
-    canvas.drawPath(pinPath, pinPaint)
+    canvas.drawPath(path, pinPaint)
     
-    // 4. Draw Custom Label (Top Left) with shadow
+    // 4. Draw Custom Label (Top Left area) with shadow for readability
     val labelPaint = Paint().apply {
         color = android.graphics.Color.WHITE
         textSize = 60f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         isAntiAlias = true
+        // Shadow readability stroke
         setShadowLayer(10f, 3f, 3f, android.graphics.Color.BLACK)
     }
     if (label.isNotEmpty()) {
-        canvas.drawText(label, 50f, 110f, labelPaint)
+        canvas.drawText(label, 50f, 120f, labelPaint)
     }
 
-    // 5. Draw Lat/Long prominently at bottom with semi-transparent background
+    // 5. Draw Lat/Long text at bottom of map area with semi-transparent background
     val textPaint = Paint().apply {
         color = android.graphics.Color.WHITE
         textSize = 42f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         isAntiAlias = true
     }
-    val coordText = "Lat: ${"%.6f".format(latLng.latitude)}, Lng: ${"%.6f".format(latLng.longitude)}"
+    val coordText = "Lat: ${"%.6f".format(latLng.latitude)} | Lng: ${"%.6f".format(latLng.longitude)}"
     val textBounds = Rect()
     textPaint.getTextBounds(coordText, 0, coordText.length, textBounds)
     
@@ -442,13 +485,17 @@ suspend fun stitchAndAnnotate(photo: Bitmap, map: Bitmap, latLng: LatLng, label:
 fun scaleCenterCrop(source: Bitmap, newWidth: Int, newHeight: Int): Bitmap {
     val sourceWidth = source.width
     val sourceHeight = source.height
+
     val xScale = newWidth.toFloat() / sourceWidth
     val yScale = newHeight.toFloat() / sourceHeight
     val scale = max(xScale, yScale)
+
     val scaledWidth = scale * sourceWidth
     val scaledHeight = scale * sourceHeight
+
     val left = (newWidth - scaledWidth) / 2
     val top = (newHeight - scaledHeight) / 2
+
     val destRect = RectF(left, top, left + scaledWidth, top + scaledHeight)
     val config = source.config ?: Bitmap.Config.ARGB_8888
     val destBitmap = Bitmap.createBitmap(newWidth, newHeight, config)
@@ -458,7 +505,7 @@ fun scaleCenterCrop(source: Bitmap, newWidth: Int, newHeight: Int): Bitmap {
 }
 
 suspend fun saveImageToGallery(context: Context, bitmap: Bitmap) = withContext(Dispatchers.IO) {
-    val name = "SURVEY_STAMP_${System.currentTimeMillis()}.jpg"
+    val name = "STAMPED_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}.jpg"
     val contentValues = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, name)
         put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -466,6 +513,7 @@ suspend fun saveImageToGallery(context: Context, bitmap: Bitmap) = withContext(D
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/GpsApp")
         }
     }
+
     val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
     uri?.let {
         try {
@@ -473,7 +521,7 @@ suspend fun saveImageToGallery(context: Context, bitmap: Bitmap) = withContext(D
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
             }
         } catch (e: Exception) {
-            Log.e("GpsApp", "Error saving image", e)
+            Log.e("GpsApp", "Error saving image to gallery", e)
         }
     }
 }
